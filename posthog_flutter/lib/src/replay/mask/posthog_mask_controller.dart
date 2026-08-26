@@ -72,7 +72,15 @@ class PostHogMaskController {
     }
   }
 
+  /// Number of times [getPostHogWidgetWrapperElements] has walked the tree.
+  /// Under `maskAllTexts`/`maskAllImages` this walk is dead code, so a test
+  /// can pin that it does not run.
+  @visibleForTesting
+  static int debugWrapperWalkCount = 0;
+
   List<ElementData>? getPostHogWidgetWrapperElements() {
+    debugWrapperWalkCount++;
+
     final context = containerKey.currentContext;
 
     if (context == null) {

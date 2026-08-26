@@ -24,6 +24,25 @@ class PostHogWidgetState extends State<PostHogWidget> {
   bool _isCapturing = false;
   bool _disposed = false;
 
+  /// Last answer from the native `isSessionReplayActive` probe.
+  ///
+  /// The change detector runs for the whole process once `config.sessionReplay`
+  /// is on, and [ScreenshotCapturer.captureScreenshot] does its expensive
+  /// synchronous work — `RenderRepaintBoundary.toImage()` plus a full element
+  /// tree walk — *before* it awaits `isSessionReplayActive()` and throws the
+  /// result away. Users whose recording is gated off natively (feature flag,
+  /// sampling, a paused/stopped session) therefore paid the full capture cost
+  /// on every tick. Gating the tick on the last known native answer makes that
+  /// cost zero for them; activation is delayed by at most one tick, since the
+  /// probe below refreshes the cache for the *next* tick.
+  bool _nativeReplayActive = false;
+
+  /// Guards a probe that is in flight across a stop, so its late answer cannot
+  /// restore a stale `true` after recording has been turned off.
+  int _probeEpoch = 0;
+
+  Future<void>? _nativeProbe;
+
   @override
   void initState() {
     super.initState();
@@ -76,6 +95,8 @@ class PostHogWidgetState extends State<PostHogWidget> {
   }
 
   void _stopRecording() {
+    _probeEpoch++;
+    _nativeReplayActive = false;
     _changeDetector?.stop();
     _screenshotCapturer?.cancel();
   }
@@ -86,7 +107,36 @@ class PostHogWidgetState extends State<PostHogWidget> {
       return;
     }
 
+    // Refresh the cache for the NEXT tick. This is the same call the capturer
+    // used to make, just hoisted ahead of the expensive synchronous work.
+    _refreshNativeReplayActive();
+
+    if (!_nativeReplayActive) {
+      return;
+    }
+
     _generateSnapshot();
+  }
+
+  /// Asks native whether replay is recording, at most one probe in flight.
+  void _refreshNativeReplayActive() {
+    if (_nativeProbe != null) {
+      return;
+    }
+
+    final communicator = _nativeCommunicator;
+    if (communicator == null) {
+      return;
+    }
+
+    final epoch = _probeEpoch;
+    _nativeProbe = communicator.isSessionReplayActive().then((active) {
+      if (!_disposed && epoch == _probeEpoch) {
+        _nativeReplayActive = active;
+      }
+    }).whenComplete(() {
+      _nativeProbe = null;
+    });
   }
 
   Future<void> _generateSnapshot() async {

@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:posthog_flutter/posthog_flutter.dart';
@@ -52,6 +52,12 @@ class ScreenshotCapturer {
   final _snapshotManager = SnapshotManager();
 
   bool _cancelled = false;
+
+  /// Number of times the synchronous capture path (`toImage` + the element
+  /// tree walk) has run. Lets a test assert that a gated-off tick costs
+  /// nothing, which is otherwise invisible from the outside.
+  @visibleForTesting
+  static int debugSyncCaptureCount = 0;
 
   ScreenshotCapturer(this._config);
 
@@ -140,18 +146,26 @@ class ScreenshotCapturer {
         srcHeight: srcHeight,
       );
 
+      debugSyncCaptureCount++;
+
       final syncImage = renderObject.toImage(pixelRatio: pixelRatio);
 
       final replayConfig = _config.sessionReplayConfig;
 
-      final postHogWidgetWrapperElements =
-          PostHogMaskController.instance.getPostHogWidgetWrapperElements();
+      // The masked draw below consumes exactly ONE of these two lists, chosen
+      // by this same predicate. Computing both meant a second full element
+      // tree walk per tick whose result was always discarded — for apps using
+      // the default `maskAllTexts`/`maskAllImages`, that is every tick.
+      final maskAll = replayConfig.maskAllTexts || replayConfig.maskAllImages;
 
-      // call getCurrentScreenRects if really necessary
       List<ElementData>? elementsDataWidgets;
-      if (replayConfig.maskAllTexts || replayConfig.maskAllImages) {
+      List<ElementData>? postHogWidgetWrapperElements;
+      if (maskAll) {
         elementsDataWidgets =
             PostHogMaskController.instance.getCurrentWidgetsElements();
+      } else {
+        postHogWidgetWrapperElements =
+            PostHogMaskController.instance.getPostHogWidgetWrapperElements();
       }
 
       /// we firstly get current image (syncImage) and masks
@@ -258,7 +272,7 @@ class ScreenshotCapturer {
           return;
         }
 
-        if (replayConfig.maskAllTexts || replayConfig.maskAllImages) {
+        if (maskAll) {
           if (elementsDataWidgets != null && elementsDataWidgets.isNotEmpty) {
             _imageMaskPainter.drawMaskedImage(
               canvas,
